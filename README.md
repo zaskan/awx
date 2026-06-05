@@ -14,6 +14,9 @@ Deploy [AWX](https://github.com/ansible/awx) v24.6.1 using the official [AWX Ope
 
 ```
 .
+├── install.sh                # Deploy AWX (recommended)
+├── uninstall.sh              # Remove AWX
+├── README.md
 ├── base/
 │   ├── kustomization.yaml    # Operator + AWX instance
 │   └── awx-instance.yaml
@@ -29,33 +32,78 @@ Deploy [AWX](https://github.com/ansible/awx) v24.6.1 using the official [AWX Ope
 - A default StorageClass available in the cluster
 - Network egress to:
   - `github.com` (remote Kustomize resource for the operator)
-  - `quay.io` (AWX Operator and AWX container images)
+  - `quay.io` (AWX Operator, AWX, and kube-rbac-proxy container images)
 
-## Deploy on OpenShift
+## Quick start (OpenShift)
 
-From this directory:
+```bash
+./install.sh
+```
+
+The script applies the manifests, grants the required SCC, waits for core pods, and prints the Route URL and admin password.
+
+Full removal:
+
+```bash
+./uninstall.sh --all
+```
+
+## Install
+
+### Using the script (recommended)
+
+```bash
+# OpenShift (default)
+./install.sh
+
+# Vanilla Kubernetes
+./install.sh --kubernetes
+
+# Apply manifests without waiting for pods
+./install.sh --no-wait
+
+# Show all options
+./install.sh --help
+```
+
+Environment variables:
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `NAMESPACE` | `awx` | Target namespace |
+| `OVERLAY` | `openshift` | `openshift` or `kubernetes` |
+| `WAIT_TIMEOUT` | `600` | Seconds to wait for deployments |
+
+### Manual install (OpenShift)
 
 ```bash
 oc apply -k overlays/openshift
-```
-
-Grant the AWX service account the `anyuid` SCC. AWX pods use fixed UID/fsGroup values that are not allowed under OpenShift's default restricted policy:
-
-```bash
 oc adm policy add-scc-to-user anyuid -z awx -n awx
-```
-
-Watch the rollout:
-
-```bash
 oc get pods -n awx -w
 ```
+
+Granting `anyuid` is required because AWX pods use fixed UID/fsGroup values that are not allowed under OpenShift's default restricted policy.
 
 Expected pods once healthy:
 
 - `awx-operator-controller-manager-*` (operator)
 - `awx-web-*`, `awx-task-*` (AWX application)
-- `awx-postgres-0` (PostgreSQL)
+- `awx-postgres-15-0` (PostgreSQL)
+
+### Manual install (vanilla Kubernetes)
+
+Requires an Ingress controller (e.g. NGINX). Adjust `ingress_class_name` in `overlays/kubernetes/awx-ingress-patch.yaml` if your cluster uses a different class:
+
+```bash
+kubectl apply -k overlays/kubernetes
+kubectl get pods -n awx -w
+```
+
+Or use the script:
+
+```bash
+./install.sh --kubernetes
+```
 
 ## Access AWX
 
@@ -100,18 +148,9 @@ Operator logs (useful during initial install):
 oc logs -f deployment/awx-operator-controller-manager -n awx -c awx-manager
 ```
 
-## Deploy on vanilla Kubernetes
-
-Requires an Ingress controller (e.g. NGINX). Adjust `ingress_class_name` in `overlays/kubernetes/awx-ingress-patch.yaml` if your cluster uses a different class:
-
-```bash
-kubectl apply -k overlays/kubernetes
-kubectl get pods -n awx -w
-```
-
 ## Optional customization
 
-Edit `base/awx-instance.yaml` or the overlay patches before applying.
+Edit `base/awx-instance.yaml` or the overlay patches before running `./install.sh` or applying manifests.
 
 ### Custom Route hostname (OpenShift)
 
@@ -124,7 +163,7 @@ spec:
 
 ### Storage
 
-Change the PVC size or set an explicit StorageClass:
+Omit `postgres_storage_class` to use the cluster default StorageClass. To override, set an explicit class and size:
 
 ```yaml
 spec:
@@ -133,6 +172,8 @@ spec:
     requests:
       storage: 20Gi
 ```
+
+Do **not** set `postgres_storage_class: ""` — an empty string disables the StorageClass and leaves PVCs unbound.
 
 ### Production secret key
 
@@ -168,11 +209,14 @@ spec:
 
 ### Storage class not bound
 
-If PostgreSQL PVC events show `no storage class is set`, do **not** set `postgres_storage_class: ""` in the AWX CR. Omit the field entirely to use the cluster default StorageClass, or set an explicit class name:
+If PostgreSQL PVC events show `no storage class is set`, do **not** set `postgres_storage_class: ""` in the AWX CR. Omit the field entirely to use the cluster default StorageClass, or set an explicit class name.
 
-```yaml
-spec:
-  postgres_storage_class: my-storage-class
+If a StatefulSet was already created with an empty StorageClass, delete it and the PVC so the operator can recreate them:
+
+```bash
+oc delete statefulset awx-postgres-15 -n awx
+oc delete pvc postgres-15-awx-postgres-15-0 -n awx
+oc apply -k overlays/openshift
 ```
 
 ### Operator kube-rbac-proxy ImagePullBackOff
@@ -213,7 +257,13 @@ Ensure outbound HTTPS to `github.com` is allowed. As an alternative, clone the o
 1. Check [AWX Operator releases](https://github.com/ansible/awx-operator/releases) for a compatible operator/AWX version pair.
 2. Update the tag in `base/kustomization.yaml` (`ref=` and `newTag`).
 3. Update `image_version` in `base/awx-instance.yaml`.
-4. Re-apply:
+4. Re-deploy:
+
+   ```bash
+   ./install.sh
+   ```
+
+   Or manually:
 
    ```bash
    oc apply -k overlays/openshift
@@ -222,6 +272,33 @@ Ensure outbound HTTPS to `github.com` is allowed. As an alternative, clone the o
 5. For major version jumps, create an `AWXBackup` before upgrading. See the [operator upgrade docs](https://github.com/ansible/awx-operator/tree/devel/docs).
 
 ## Uninstall
+
+### Using the script (recommended)
+
+```bash
+# Remove AWX and operator (keeps namespace and PVCs)
+./uninstall.sh
+
+# Also delete persistent data and namespace
+./uninstall.sh --all
+
+# Full cleanup including CRDs
+./uninstall.sh --all --delete-crds --force
+
+# Show all options
+./uninstall.sh --help
+```
+
+| Option | Effect |
+|--------|--------|
+| `--delete-pvc` | Delete all PVCs in the namespace |
+| `--delete-namespace` | Delete the `awx` namespace |
+| `--remove-scc` | Remove `anyuid` SCC from the `awx` service account |
+| `--delete-crds` | Delete AWX operator CRDs cluster-wide |
+| `--all` | `--delete-pvc`, `--delete-namespace`, and `--remove-scc` |
+| `--force` | Skip confirmation prompt |
+
+### Manual uninstall
 
 Remove AWX and the operator (keeps the namespace and PVCs):
 
