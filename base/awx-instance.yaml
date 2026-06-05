@@ -1,0 +1,11 @@
+---
+apiVersion: awx.ansible.com/v1beta1
+kind: AWX
+metadata:
+  name: awx
+spec:
+  image_version: "24.6.1"
+  service_type: ClusterIP
+  postgres_storage_requirements:
+    requests:
+      storage: 8Gi
